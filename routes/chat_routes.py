@@ -935,6 +935,7 @@ def setup_chat_routes(
                 # ── Chat mode: call stream_llm directly, NO tools, NO document access ──
                 try:
                     _chat_candidates = [(sess.endpoint_url, sess.model, sess.headers)] + _fallback_candidates
+                    _response_saved = False
                     async for chunk in stream_llm_with_fallback(
                         _chat_candidates,
                         messages,
@@ -948,6 +949,8 @@ def setup_chat_routes(
                         prompt_type=preset_id,
                         tools=None,
                     ):
+                        if await request.is_disconnected():
+                            break
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:
                                 data = json.loads(chunk[6:])
@@ -1038,8 +1041,16 @@ def setup_chat_routes(
                                     owner=_user,
                                     allow_background_extraction=not tool_policy.block_all_tool_calls,
                                 )
+                            _response_saved = True
                             _stream_set(session, status="done")
                             yield chunk
+                    if not _response_saved and full_response:
+                        logger.info("Client disconnected mid-stream (chat mode, disconnect poll) for session %s, saving partial (%d chars)", session, len(full_response))
+                        _stopped_content, _stopped_md = clean_thinking_for_save(full_response, {"stopped": True, "model": sess.model})
+                        sess.add_message(ChatMessage("assistant", _stopped_content, metadata=_stopped_md))
+                        if not incognito:
+                            session_manager.save_sessions()
+                        _stream_set(session, status="done")
                 except (asyncio.CancelledError, GeneratorExit):
                     if full_response:
                         logger.info("Client disconnected mid-stream (chat mode) for session %s, saving partial (%d chars)", session, len(full_response))
@@ -1075,6 +1086,7 @@ def setup_chat_routes(
                     except (TypeError, ValueError):
                         _max_rounds = _DEFAULT_ROUNDS
                     _max_rounds = max(1, min(_max_rounds, 200))
+                    _agent_response_saved = False
 
                     async for chunk in stream_agent_loop(
                         sess.endpoint_url,
@@ -1097,6 +1109,8 @@ def setup_chat_routes(
                         plan_mode=plan_mode,
                         approved_plan=approved_plan or None,
                     ):
+                        if await request.is_disconnected():
+                            break
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:
                                 data = json.loads(chunk[6:])
@@ -1171,8 +1185,19 @@ def setup_chat_routes(
                                     extract_skills=user_requested_agent,
                                     allow_background_extraction=not tool_policy.block_all_tool_calls,
                                 )
+                            _agent_response_saved = True
                             _stream_set(session, status="done")
                             yield chunk
+                    if not _agent_response_saved and full_response:
+                        logger.info("Client disconnected mid-stream (agent mode, disconnect poll) for session %s, saving partial (%d chars)", session, len(full_response))
+                        try:
+                            _stopped_content2, _stopped_md2 = clean_thinking_for_save(full_response, {"stopped": True, "model": sess.model})
+                            sess.add_message(ChatMessage("assistant", _stopped_content2, metadata=_stopped_md2))
+                            if not incognito:
+                                session_manager.save_sessions()
+                        except Exception:
+                            logger.exception("Failed to save partial response on disconnect poll (session %s)", session)
+                        _stream_set(session, status="done")
                 except (asyncio.CancelledError, GeneratorExit):
                     # Client disconnected — save partial response. Wrap
                     # the save in its own try so an exception inside
