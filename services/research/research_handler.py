@@ -347,6 +347,8 @@ class ResearchHandler:
             seen_urls = set()
             source_lines = []
             for f in findings:
+                if not isinstance(f, dict):
+                    continue
                 url = f.get("url", "")
                 title = f.get("title", "") or url
                 summary = f.get("summary", "") or f.get("evidence", "")
@@ -361,6 +363,8 @@ class ResearchHandler:
         if findings:
             parts = []
             for i, f in enumerate(findings, 1):
+                if not isinstance(f, dict):
+                    continue
                 url = f.get("url", "")
                 title = f.get("title", "") or "Untitled"
                 summary = f.get("summary", "")
