@@ -1115,6 +1115,18 @@ def setup_cookbook_routes() -> APIRouter:
                 if remote and _ollama_host in ("0.0.0.0", "::"):
                     runner_lines.append('echo "[odysseus] WARNING: remote Ollama will bind to ${ODYSSEUS_OLLAMA_HOST}:${ODYSSEUS_OLLAMA_PORT} so Odysseus can reach it from this host."')
                     runner_lines.append('echo "[odysseus] Ollama has no built-in authentication; expose this only on a trusted LAN/VPN or provide an explicit OLLAMA_HOST with your own access controls."')
+                # Free GPU VRAM before starting Ollama: kill any orphaned vLLM
+                # engine cores left from previous launches. vLLM holds ~14.5 GB
+                # of VRAM even after the API server exits, starving Ollama.
+                # Idempotent and no-op if no vLLM process is running.
+                runner_lines.append('echo "[odysseus] Checking for orphaned vLLM processes hogging GPU VRAM..."')
+                runner_lines.append('_vllm_pids="$(pgrep -f "VLLM::EngineCore\|vllm serve" 2>/dev/null || true)"')
+                runner_lines.append('if [ -n "$_vllm_pids" ]; then')
+                runner_lines.append('  echo "[odysseus] Killing stale vLLM process(es): $_vllm_pids"')
+                runner_lines.append('  kill -9 $_vllm_pids 2>/dev/null || true')
+                runner_lines.append('  sleep 2')
+                runner_lines.append('  echo "[odysseus] VRAM freed for Ollama."')
+                runner_lines.append('fi')
                 runner_lines.append('echo "Starting ollama server on ${ODYSSEUS_OLLAMA_HOST}:${ODYSSEUS_OLLAMA_PORT}..."')
                 runner_lines.append('OLLAMA_HOST="${ODYSSEUS_OLLAMA_HOST}:${ODYSSEUS_OLLAMA_PORT}" ollama serve')
                 if local_windows:
@@ -1131,6 +1143,26 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('  ODYSSEUS_PREFLIGHT_EXIT=1')
                 runner_lines.append('fi')
                 _append_vllm_linux_preflight_lines(runner_lines)
+                # Free GPU VRAM before launching vLLM: tell Ollama (if running
+                # on the Docker host) to unload any loaded models. Ollama holds
+                # ~9.5 GB with qwen2.5:14b until explicitly unloaded via the API
+                # or by stopping the server — vLLM would otherwise OOM on a
+                # single 16 GB GPU. Idempotent and no-op if Ollama is not found.
+                runner_lines.append('echo "[odysseus] Checking for Ollama models on host to free GPU VRAM..."')
+                runner_lines.append('if command -v curl &>/dev/null; then')
+                runner_lines.append('  _ollama_models="$(curl -sf --max-time 3 http://host.docker.internal:11434/api/ps 2>/dev/null || echo \'{}\')"')
+                runner_lines.append('  _loaded="$(printf "%s" "$_ollama_models" | python3 -c "import json,sys; d=json.load(sys.stdin); [print(m[\"name\"]) for m in d.get(\"models\", [])]" 2>/dev/null)"')
+                runner_lines.append('  if [ -n "$_loaded" ]; then')
+                runner_lines.append('    echo "[odysseus] Unloading Ollama model(s): $_loaded"')
+                runner_lines.append('    for _m in $_loaded; do')
+                runner_lines.append('      curl -sf -o /dev/null --max-time 5 http://host.docker.internal:11434/api/generate -d "{\\\"model\\\":\\\"$_m\\\",\\\"keep_alive\\\":0,\\\"prompt\\\":\\\"\\\"}" 2>/dev/null || true')
+                runner_lines.append('    done')
+                runner_lines.append('    sleep 2')
+                runner_lines.append('    echo "[odysseus] VRAM freed — launching vLLM."')
+                runner_lines.append('  else')
+                runner_lines.append('    echo "[odysseus] No Ollama models loaded — proceeding."')
+                runner_lines.append('  fi')
+                runner_lines.append('fi')
             elif "sglang.launch_server" in req.cmd:
                 runner_lines.append('export PATH="$HOME/.local/bin:$PATH"')
                 runner_lines.append('if ! command -v sglang &>/dev/null; then')
