@@ -181,9 +181,10 @@ async def dispatch_reminder(
         try:
             from src.endpoint_resolver import resolve_endpoint
             from src.llm_core import llm_call_async
-            url, model, headers = resolve_endpoint("utility")
+            scoped_owner = owner or None
+            url, model, headers = resolve_endpoint("utility", owner=scoped_owner)
             if not url:
-                url, model, headers = resolve_endpoint("default")
+                url, model, headers = resolve_endpoint("default", owner=scoped_owner)
             if url and model:
                 raw = await llm_call_async(
                     url=url, model=model,
