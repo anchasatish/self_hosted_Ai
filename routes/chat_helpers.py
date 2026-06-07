@@ -526,8 +526,12 @@ async def build_chat_context(
         _pdb = SessionLocal()
         try:
             from core.database import Project as ProjectModel, ProjectDocument, Document as DocModel
+            # Owner-scoped: a project (and anything pinned to it) must belong
+            # to the same owner as the session, or its instructions/documents
+            # must never be injected into this session's context.
             _proj = _pdb.query(ProjectModel).filter(
                 ProjectModel.id == sess.project_id,
+                ProjectModel.owner == sess.owner,
                 ProjectModel.archived == False,  # noqa: E712
             ).first()
             if _proj:
@@ -540,7 +544,10 @@ async def build_chat_context(
                     ProjectDocument.project_id == _proj.id
                 ).all()
                 for _pd in _pinned:
-                    _doc = _pdb.query(DocModel).filter(DocModel.id == _pd.document_id).first()
+                    _doc = _pdb.query(DocModel).filter(
+                        DocModel.id == _pd.document_id,
+                        DocModel.owner == sess.owner,
+                    ).first()
                     if _doc and _doc.current_content:
                         _project_extra.append(
                             untrusted_context_message(
