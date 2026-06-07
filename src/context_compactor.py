@@ -380,14 +380,20 @@ async def maybe_compact(
         )
     except Exception as e:
         logger.error(f"Compaction summary failed: {e}")
-        return system_msgs + recent, context_length, False
+        return _sanitize_tool_messages(system_msgs + recent), context_length, False
 
     summary_msg = {
         "role": "system",
         "content": f"[Conversation summary — earlier messages were compacted]\n{summary}",
     }
 
-    compacted = system_msgs + [summary_msg] + recent
+    # Sanitize: when the split lands mid-tool-batch, `recent` begins with a
+    # tool message whose assistant tool_calls parent was just summarized away.
+    # That orphan tool would be sent to the provider and rejected ("messages
+    # with role 'tool' must be a response to a preceding message with
+    # 'tool_calls'"), because the post-compaction history is usually under
+    # budget so trim_for_context's pre-send sanitize never runs.
+    compacted = _sanitize_tool_messages(system_msgs + [summary_msg] + recent)
 
     # Update session history to match. Pass len(system_msgs) so the
     # recent_history slice in _update_session_history uses the correct
