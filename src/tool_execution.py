@@ -14,10 +14,12 @@ import logging
 import os
 import pathlib
 import re
+import signal
 import sys
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
+from core.platform_compat import IS_WINDOWS, kill_process_tree
 from src.tool_security import is_public_blocked_tool, owner_is_admin_or_single_user
 from src.tool_policy import ToolPolicy
 from src.constants import MAX_OUTPUT_CHARS, MAX_READ_CHARS, MAX_DIFF_LINES
@@ -28,6 +30,34 @@ from src.constants import MAX_OUTPUT_CHARS, MAX_READ_CHARS, MAX_DIFF_LINES
 # Using this as cwd and HOME prevents the agent from silently creating files
 # in ephemeral container layers that are lost on the next rebuild.
 _AGENT_WORKDIR = str(pathlib.Path(__file__).parent.parent / "data")
+
+
+def _kill_proc_tree(proc) -> None:
+    """Hard-kill ``proc`` and every descendant in its process group.
+
+    The agent's bash/python tools can background grandchildren (``foo &``, a
+    pipeline, a dev server). ``proc.kill()`` signals only the direct child, so
+    those grandchildren get reparented to init and keep running after the user
+    hits stop — the "model in agent mode sometimes cannot be stopped" report in
+    issue #1131. The tool subprocesses are spawned with ``start_new_session``
+    so the child leads its own process group, letting us SIGKILL the whole
+    group at once. Falls back to killing just the child if the group signal is
+    unavailable (e.g. the child already reaped or never became a leader).
+    """
+    pid = getattr(proc, "pid", None)
+    if not pid:
+        return
+    if IS_WINDOWS:
+        # No POSIX process groups; taskkill /F /T walks and kills the tree.
+        kill_process_tree(pid)
+        return
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
 def _unified_diff(old: str, new: str, path: str) -> Optional[Dict[str, Any]]:
@@ -436,22 +466,17 @@ async def _run_subprocess_streaming(
         await asyncio.wait_for(proc.wait(), timeout=timeout)
     except asyncio.TimeoutError:
         timed_out = True
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        _kill_proc_tree(proc)
         try:
             await asyncio.wait_for(proc.wait(), timeout=2)
         except Exception:
             pass
     except asyncio.CancelledError:
-        # User hit stop / SSE stream torn down. Kill the child so it
-        # doesn't keep running orphaned. Re-raise so the agent loop's
-        # cancellation propagates as the user expects.
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        # User hit stop / SSE stream torn down. Kill the child AND its
+        # descendants so a backgrounded grandchild doesn't keep running
+        # orphaned (#1131). Re-raise so the agent loop's cancellation
+        # propagates as the user expects.
+        _kill_proc_tree(proc)
         try:
             await asyncio.wait_for(proc.wait(), timeout=2)
         except Exception:
@@ -682,6 +707,10 @@ async def _direct_fallback(
                 stderr=asyncio.subprocess.PIPE,
                 env=_subproc_env,
                 cwd=workspace or _AGENT_WORKDIR,
+                # Own process group so stop/timeout can kill the whole tree,
+                # not just the shell, leaving backgrounded children orphaned
+                # (#1131). POSIX-only; ignored on Windows (taskkill /T instead).
+                start_new_session=True,
             )
             stdout, stderr, rc, timed_out = await _run_subprocess_streaming(
                 proc,
@@ -709,6 +738,9 @@ async def _direct_fallback(
                 stderr=asyncio.subprocess.PIPE,
                 env=_subproc_env,
                 cwd=workspace or _AGENT_WORKDIR,
+                # Own process group so stop/timeout kills any grandchildren the
+                # code spawned, not just the interpreter (#1131). POSIX-only.
+                start_new_session=True,
             )
             stdout, stderr, rc, timed_out = await _run_subprocess_streaming(
                 proc,
