@@ -24,13 +24,15 @@ def test_calendar_quick_parse_resolves_endpoint_for_required_owner():
     assert 'resolve_endpoint("default", owner=owner)' in src
 
 
-def test_manual_compaction_paths_use_request_owner_for_utility_endpoint():
+def test_manual_compaction_paths_use_session_owner_for_utility_endpoint():
     history_src = _src("routes/history_routes.py")
     session_src = _src("routes/session_routes.py")
 
-    assert "owner = get_current_user(request)" in history_src
+    assert 'from src.auth_helpers import effective_user' in history_src
+    assert 'owner = getattr(session, "owner", None) or effective_user(request)' in history_src
     assert 'resolve_endpoint("utility", owner=owner)' in history_src
-    assert 'resolve_endpoint("utility", owner=get_current_user(request))' in session_src
+    assert 'owner = getattr(session, "owner", None) or effective_user(request)' in session_src
+    assert 'resolve_endpoint("utility", owner=owner)' in session_src
 
 
 def test_note_reminder_synthesis_uses_note_owner_endpoint():
@@ -78,3 +80,18 @@ def test_scheduler_fallbacks_and_research_headers_are_owner_scoped():
     assert "headers_from_resolver = True" in src
     assert "from src.auth_helpers import owner_filter" in src
     assert "owner_filter(ep_q, ModelEndpoint, task.owner or None)" in src
+
+
+def test_research_routes_fallbacks_are_owner_scoped():
+    src = _src("routes/research_routes.py")
+
+    assert 'resolve_endpoint("research", owner=user)' in src
+    assert 'resolve_endpoint("utility", owner=user)' in src
+    assert 'resolve_endpoint("default", owner=user)' in src
+    assert 'resolve_endpoint("chat", owner=user)' in src
+    assert '_merge(*resolve_endpoint("chat", owner=user))' in src
+    assert '_merge(*resolve_endpoint("research", owner=user))' in src
+    assert '_merge(*resolve_endpoint("utility", owner=user))' in src
+    assert "ep = _owned_enabled_endpoint(db, user)" in src
+    assert "db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True).first()" not in src
+    assert "owner = getattr(sess, \"owner\", None) or None" in src

@@ -532,7 +532,7 @@ def setup_history_routes(session_manager) -> APIRouter:
             from src.model_context import estimate_tokens, get_context_length
             from src.llm_core import llm_call_async
             from src.endpoint_resolver import resolve_endpoint
-            from src.auth_helpers import get_current_user
+            from src.auth_helpers import effective_user
 
             if len(session.history) < 6:
                 return {"status": "ok", "message": "Not enough messages to compact"}
@@ -555,8 +555,8 @@ def setup_history_routes(session_manager) -> APIRouter:
                 for m in older
             )
 
-            # Use the caller's utility model if available.
-            owner = get_current_user(request)
+            # Use the verified session owner's utility model if available.
+            owner = getattr(session, "owner", None) or effective_user(request)
             util_url, util_model, util_headers = resolve_endpoint("utility", owner=owner)
             compact_url = util_url or session.endpoint_url
             compact_model = util_model or session.model
