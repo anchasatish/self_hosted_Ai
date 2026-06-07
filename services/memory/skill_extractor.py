@@ -174,12 +174,23 @@ async def maybe_extract_skill(
         if text.startswith("```"):
             text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
         # After strip_think, the JSON may still be embedded inside surrounding
-        # commentary — slice from the first '{' to the matching last '}'.
+        # commentary. Walk each '{' candidate left-to-right; earlier braces
+        # may be stray ones in prose (e.g. "uses {a} then {...}"), so we try
+        # each start position until one produces valid JSON.
         if text and text[0] != "{":
-            _start = text.find("{")
             _end = text.rfind("}")
-            if 0 <= _start < _end:
-                text = text[_start : _end + 1]
+            _pos = 0
+            while _end > 0:
+                _start = text.find("{", _pos)
+                if _start < 0 or _start >= _end:
+                    break
+                candidate = text[_start : _end + 1]
+                try:
+                    json.loads(candidate)
+                    text = candidate
+                    break
+                except json.JSONDecodeError:
+                    _pos = _start + 1
 
         data = json.loads(text)
         if not data or not isinstance(data, dict):
